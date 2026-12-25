@@ -101,11 +101,6 @@ type service struct {
 	// then exit.
 	done chan struct{}
 
-	// onStop is called once when the service stops. The server uses it to remove
-	// the service from its internal list so the service can be garbage collected.
-	// It is nil for client services.
-	onStop func(*service)
-
 	// Size of the in and out buffers. This affects the maximum payload size. If
 	// not set, the defaultBufferSize (1024*256) is used.
 	bufferSize int64
@@ -134,6 +129,16 @@ type service struct {
 	subs  []interface{}
 	qoss  []byte
 	rmsgs []*message.PublishMessage
+
+	// onStop is called once when the service stops. The server uses it to remove
+	// the service from its internal list so the service can be garbage collected.
+	// It is nil for client services.
+	//
+	// NOTE: Keep this field last. On 32-bit architectures a func value is 4 bytes,
+	// and inserting it between other fields would shift the int64 fields below
+	// out of 8-byte alignment, causing "unaligned 64-bit atomic operation" panics
+	// in stat.increment on ARM.
+	onStop func(*service)
 }
 
 func (svc *service) start() error {
