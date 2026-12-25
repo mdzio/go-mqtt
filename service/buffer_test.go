@@ -277,3 +277,85 @@ func TestBufferCloseWakesBlockedReadPeek(t *testing.T) {
 		t.Fatal("ReadPeek did not wake up after Close() - ccond.Broadcast() may use wrong lock")
 	}
 }
+
+func TestBufferDoubleCloseDoesNotDeadlock(t *testing.T) {
+	buf, err := newBuffer(1024)
+	require.NoError(t, err)
+
+	readerDone := make(chan error, 1)
+
+	// Goroutine blocks in ReadPeek() on ccond.Wait()
+	go func() {
+		_, err := buf.ReadPeek(16)
+		readerDone <- err
+	}()
+
+	// Give the reader time to block in ccond.Wait()
+	time.Sleep(50 * time.Millisecond)
+
+	// First Close() wakes up the reader
+	buf.Close()
+
+	// Reader must terminate (with Unlock() before return, otherwise
+	// ccond.L stays locked forever)
+	select {
+	case err := <-readerDone:
+		require.Equal(t, io.EOF, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not wake up after Close()")
+	}
+
+	// Second Close() must not block - this would deadlock if the reader
+	// returned without releasing ccond.L
+	secondCloseDone := make(chan struct{})
+	go func() {
+		buf.Close()
+		close(secondCloseDone)
+	}()
+
+	select {
+	case <-secondCloseDone:
+		// OK - Close() returned
+	case <-time.After(2 * time.Second):
+		t.Fatal("second Close() blocked - lock was not released by reader")
+	}
+}
+
+func TestBufferCloseWhileReadWaitBlocked(t *testing.T) {
+	buf, err := newBuffer(1024)
+	require.NoError(t, err)
+
+	readerDone := make(chan error, 1)
+
+	// Goroutine blocks in ReadWait() on ccond.Wait()
+	go func() {
+		_, err := buf.ReadWait(16)
+		readerDone <- err
+	}()
+
+	// Give the reader time to block
+	time.Sleep(50 * time.Millisecond)
+
+	buf.Close()
+
+	select {
+	case err := <-readerDone:
+		require.Equal(t, io.EOF, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadWait did not wake up after Close()")
+	}
+
+	// Verify the lock was released - a subsequent ReadPeek must not block
+	peekDone := make(chan struct{})
+	go func() {
+		buf.ReadPeek(1)
+		close(peekDone)
+	}()
+
+	select {
+	case <-peekDone:
+		// OK
+	case <-time.After(2 * time.Second):
+		t.Fatal("subsequent ReadPeek blocked - ccond.L was not released")
+	}
+}
