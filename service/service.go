@@ -101,6 +101,11 @@ type service struct {
 	// then exit.
 	done chan struct{}
 
+	// onStop is called once when the service stops. The server uses it to remove
+	// the service from its internal list so the service can be garbage collected.
+	// It is nil for client services.
+	onStop func(*service)
+
 	// Size of the in and out buffers. This affects the maximum payload size. If
 	// not set, the defaultBufferSize (1024*256) is used.
 	bufferSize int64
@@ -215,6 +220,12 @@ func (svc *service) stop() {
 	doit := atomic.CompareAndSwapInt64(&svc.closed, 0, 1)
 	if !doit {
 		return
+	}
+
+	// Notify the server so it can remove this service from its internal list.
+	// This allows the service (and its buffers) to be garbage collected.
+	if svc.onStop != nil {
+		svc.onStop(svc)
 	}
 
 	// Close quit channel, effectively telling all the goroutines it's time to quit

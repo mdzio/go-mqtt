@@ -115,6 +115,20 @@ type Server struct {
 	configOnce sync.Once
 }
 
+// removeService removes a service from the server's internal list. It is called
+// via the service's onStop callback when the service stops, so that stopped
+// services (and their buffers) can be garbage collected.
+func (svr *Server) removeService(svc *service) {
+	svr.mu.Lock()
+	defer svr.mu.Unlock()
+	for i, item := range svr.svcs {
+		if item == svc {
+			svr.svcs = append(svr.svcs[:i], svr.svcs[i+1:]...)
+			break
+		}
+	}
+}
+
 // ListenAndServe listents to connections on the URI requested, and handles any
 // incoming MQTT client sessions. It should not return until Close() is called
 // or if there's some critical error that stops the server from running. The URI
@@ -337,7 +351,9 @@ func (svr *Server) Close() error {
 		svr.lntls.Close()
 	}
 
-	for _, svc := range svr.svcs {
+	// Iterate over a copy since svc.stop() removes the service from svr.svcs.
+	svcs := append([]*service{}, svr.svcs...)
+	for _, svc := range svcs {
 		log.Tracef("Stopping service: %d", svc.id)
 		svc.stop()
 	}
@@ -429,6 +445,11 @@ func (svr *Server) handleConnection(c io.Closer) (svc *service, err error) {
 		sessMgr:   svr.sessMgr,
 		topicsMgr: svr.topicsMgr,
 	}
+
+	// Remove the service from the server's list when it stops, so it can be
+	// garbage collected. Without this the list grows forever and keeps every
+	// service (and its buffers) alive.
+	svc.onStop = svr.removeService
 
 	err = svr.getSession(svc, req, resp)
 	if err != nil {
