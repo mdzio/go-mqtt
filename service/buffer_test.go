@@ -220,3 +220,60 @@ func benchmarkRead(b *testing.B, buf *buffer) {
 		i += l
 	}
 }
+
+func TestBufferCloseWakesBlockedReader(t *testing.T) {
+	buf, err := newBuffer(1024)
+	require.NoError(t, err)
+
+	readerDone := make(chan error, 1)
+
+	// Start a goroutine that blocks in Read() waiting for data.
+	// It will be waiting on ccond.Wait() since the buffer is empty.
+	go func() {
+		p := make([]byte, 16)
+		_, err := buf.Read(p)
+		readerDone <- err
+	}()
+
+	// Give the reader time to block in ccond.Wait()
+	time.Sleep(50 * time.Millisecond)
+
+	// Close the buffer - this must wake up the blocked reader
+	buf.Close()
+
+	// The reader must terminate with io.EOF within a reasonable time.
+	// Before the fix, ccond.Broadcast() was called while holding pcond.L
+	// instead of ccond.L, which could leave the reader blocked forever.
+	select {
+	case err := <-readerDone:
+		require.Equal(t, io.EOF, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not wake up after Close() - ccond.Broadcast() may use wrong lock")
+	}
+}
+
+func TestBufferCloseWakesBlockedReadPeek(t *testing.T) {
+	buf, err := newBuffer(1024)
+	require.NoError(t, err)
+
+	readerDone := make(chan error, 1)
+
+	// Start a goroutine that blocks in ReadPeek() waiting for data
+	go func() {
+		_, err := buf.ReadPeek(16)
+		readerDone <- err
+	}()
+
+	// Give the reader time to block in ccond.Wait()
+	time.Sleep(50 * time.Millisecond)
+
+	// Close the buffer - this must wake up the blocked reader
+	buf.Close()
+
+	select {
+	case err := <-readerDone:
+		require.Equal(t, io.EOF, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReadPeek did not wake up after Close() - ccond.Broadcast() may use wrong lock")
+	}
+}
