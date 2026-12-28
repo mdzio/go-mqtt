@@ -25,33 +25,34 @@ func TestAckQueueOutOfOrder(t *testing.T) {
 	q := newAckqueue(5)
 	require.Equal(t, 8, q.cap())
 
-	for i := 0; i < 12; i++ {
+	// Packet IDs start at 1; SetPacketID(0) is a no-op.
+	for i := 1; i <= 12; i++ {
 		msg := newPublishMessage(uint16(i), 1)
 		q.Wait(msg, nil)
 	}
 
 	require.Equal(t, 12, q.len())
 
-	// ACK for packet ID 1 arrives before the one for packet ID 0 (out of
+	// ACK for packet ID 2 arrives before the one for packet ID 1 (out of
 	// order). The acknowledged message must be processed immediately and
 	// must not be blocked by the unacknowledged head of the queue.
-	ack1 := message.NewPubackMessage()
-	ack1.SetPacketID(1)
-	q.Ack(ack1)
+	ack2 := message.NewPubackMessage()
+	ack2.SetPacketID(2)
+	q.Ack(ack2)
 
 	acked := q.Acked()
 
 	require.Equal(t, 1, len(acked))
-	require.Equal(t, uint16(1), acked[0].Pktid)
+	require.Equal(t, uint16(2), acked[0].Pktid)
 	require.Equal(t, 11, q.len())
 
-	ack0 := message.NewPubackMessage()
-	ack0.SetPacketID(0)
-	q.Ack(ack0)
+	ack1 := message.NewPubackMessage()
+	ack1.SetPacketID(1)
+	q.Ack(ack1)
 
 	acked = q.Acked()
 
 	require.Equal(t, 1, len(acked))
-	require.Equal(t, uint16(0), acked[0].Pktid)
+	require.Equal(t, uint16(1), acked[0].Pktid)
 	require.Equal(t, 10, q.len())
 }

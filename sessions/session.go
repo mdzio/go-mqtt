@@ -17,6 +17,7 @@ package sessions
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mdzio/go-mqtt/message"
 )
@@ -71,6 +72,10 @@ type Session struct {
 	mu sync.Mutex
 
 	id string
+
+	// packetID is the per-session counter for generating packet identifiers.
+	// Packet IDs only need to be unique per connection, not process-wide.
+	packetID uint64
 }
 
 // Init initializes a sessionn with a connect message.
@@ -208,4 +213,17 @@ func (s *Session) Topics() ([]string, []byte, error) {
 // ID returns the session ID.
 func (s *Session) ID() string {
 	return string(s.Cmsg.ClientID())
+}
+
+// NextPacketID returns the next packet identifier for this session.
+// Packet IDs are only unique per connection, so each session maintains
+// its own counter. The value wraps around at 65535 as per MQTT spec.
+// The returned value is never 0, which is reserved.
+func (s *Session) NextPacketID() uint16 {
+	for {
+		id := uint16(atomic.AddUint64(&s.packetID, 1) & 0xffff)
+		if id != 0 {
+			return id
+		}
+	}
 }

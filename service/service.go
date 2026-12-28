@@ -291,6 +291,12 @@ func (svc *service) stop() {
 }
 
 func (svc *service) publish(msg *message.PublishMessage, onComplete OnCompleteFunc) error {
+	// Assign a session-local packet ID before encoding. Packet IDs only
+	// need to be unique per connection, not process-wide.
+	if msg.QoS() != message.QosAtMostOnce && msg.PacketID() == 0 {
+		msg.SetPacketID(svc.sess.NextPacketID())
+	}
+
 	_, err := svc.writeMessage(msg)
 	if err != nil {
 		return fmt.Errorf("(%s) Error sending %s message: %v", svc.cid(), msg.Name(), err)
@@ -317,6 +323,10 @@ func (svc *service) publish(msg *message.PublishMessage, onComplete OnCompleteFu
 func (svc *service) subscribe(msg *message.SubscribeMessage, onComplete OnCompleteFunc, onPublish OnPublishFunc) error {
 	if onPublish == nil {
 		return fmt.Errorf("onPublish function is nil. No need to subscribe")
+	}
+
+	if msg.PacketID() == 0 {
+		msg.SetPacketID(svc.sess.NextPacketID())
 	}
 
 	_, err := svc.writeMessage(msg)
@@ -395,6 +405,10 @@ func (svc *service) subscribe(msg *message.SubscribeMessage, onComplete OnComple
 }
 
 func (svc *service) unsubscribe(msg *message.UnsubscribeMessage, onComplete OnCompleteFunc) error {
+	if msg.PacketID() == 0 {
+		msg.SetPacketID(svc.sess.NextPacketID())
+	}
+
 	_, err := svc.writeMessage(msg)
 	if err != nil {
 		return fmt.Errorf("(%s) Error sending %s message: %v", svc.cid(), msg.Name(), err)

@@ -118,13 +118,13 @@ func (aq *Ackqueue) Wait(msg message.Message, onComplete interface{}) error {
 			return errWaitMessage
 		}
 
-		aq.insert(msg.PacketID(), msg, onComplete)
+		return aq.insert(msg.PacketID(), msg, onComplete)
 
 	case *message.SubscribeMessage:
-		aq.insert(msg.PacketID(), msg, onComplete)
+		return aq.insert(msg.PacketID(), msg, onComplete)
 
 	case *message.UnsubscribeMessage:
-		aq.insert(msg.PacketID(), msg, onComplete)
+		return aq.insert(msg.PacketID(), msg, onComplete)
 
 	case *message.PingreqMessage:
 		aq.ping = AckMsg{

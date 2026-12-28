@@ -19,10 +19,6 @@ import (
 	"fmt"
 )
 
-var (
-	gPacketID uint64 = 0
-)
-
 // Fixed header
 // - 1 byte for control packet type (bits 7-4) and flags (bits 3-0)
 // - up to 4 byte for remaining length

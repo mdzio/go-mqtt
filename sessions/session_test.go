@@ -60,30 +60,31 @@ func TestSessionPublishAckqueue(t *testing.T) {
 	err := sess.Init(cmsg)
 	require.NoError(t, err)
 
-	for i := 0; i < 12; i++ {
+	// Packet IDs start at 1; SetPacketID(0) is a no-op.
+	for i := 1; i <= 12; i++ {
 		msg := newPublishMessage(uint16(i), 1)
 		sess.Pub1ack.Wait(msg, nil)
 	}
 
 	require.Equal(t, 12, sess.Pub1ack.len())
 
-	// ACK for packet ID 1 arrives out of order (before packet ID 0).
+	// ACK for packet ID 2 arrives out of order (before packet ID 1).
 	// It must be processed immediately, not blocked by the queue head.
+	ack2 := message.NewPubackMessage()
+	ack2.SetPacketID(2)
+	sess.Pub1ack.Ack(ack2)
+
+	acked := sess.Pub1ack.Acked()
+	require.Equal(t, 1, len(acked))
+	require.Equal(t, uint16(2), acked[0].Pktid)
+
 	ack1 := message.NewPubackMessage()
 	ack1.SetPacketID(1)
 	sess.Pub1ack.Ack(ack1)
 
-	acked := sess.Pub1ack.Acked()
-	require.Equal(t, 1, len(acked))
-	require.Equal(t, uint16(1), acked[0].Pktid)
-
-	ack0 := message.NewPubackMessage()
-	ack0.SetPacketID(0)
-	sess.Pub1ack.Ack(ack0)
-
 	acked = sess.Pub1ack.Acked()
 	require.Equal(t, 1, len(acked))
-	require.Equal(t, uint16(0), acked[0].Pktid)
+	require.Equal(t, uint16(1), acked[0].Pktid)
 }
 
 func newConnectMessage() *message.ConnectMessage {

@@ -17,7 +17,6 @@ package message
 import (
 	"bytes"
 	"fmt"
-	"sync/atomic"
 )
 
 // UnsubscribeMessage is a UNSUBSCRIBE packet, sent by the Client to the Server, to unsubscribe from topics.
@@ -180,12 +179,10 @@ func (m *UnsubscribeMessage) Encode(dst []byte) (int, error) {
 	}
 
 	if m.PacketID() == 0 {
-		m.SetPacketID(uint16(atomic.AddUint64(&gPacketID, 1) & 0xffff))
-		//this.packetId = uint16(atomic.AddUint64(&gPacketId, 1) & 0xffff)
+		return total, fmt.Errorf("unsubscribe/Encode: Packet ID is not set")
 	}
 
 	n = copy(dst[total:], m.packetID)
-	//binary.BigEndian.PutUint16(dst[total:], this.packetId)
 	total += n
 
 	for _, t := range m.topics {

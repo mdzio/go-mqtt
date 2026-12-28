@@ -17,7 +17,6 @@ package message
 import (
 	"bytes"
 	"fmt"
-	"sync/atomic"
 )
 
 // SubscribeMessage is a SUBSCRIBE packet, sent from the Client to the Server to create one or more
@@ -222,12 +221,10 @@ func (m *SubscribeMessage) Encode(dst []byte) (int, error) {
 	}
 
 	if m.PacketID() == 0 {
-		m.SetPacketID(uint16(atomic.AddUint64(&gPacketID, 1) & 0xffff))
-		//this.packetId = uint16(atomic.AddUint64(&gPacketId, 1) & 0xffff)
+		return total, fmt.Errorf("subscribe/Encode: Packet ID is not set")
 	}
 
 	n = copy(dst[total:], m.packetID)
-	//binary.BigEndian.PutUint16(dst[total:], this.packetId)
 	total += n
 
 	for i, t := range m.topics {
