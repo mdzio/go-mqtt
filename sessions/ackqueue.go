@@ -24,7 +24,6 @@ import (
 )
 
 var (
-	errQueueEmpty  error = errors.New("queue empty")
 	errWaitMessage error = errors.New("Invalid message to wait for ack")
 	errAckMessage  error = errors.New("Invalid message for acking")
 )
@@ -78,6 +77,10 @@ type Ackqueue struct {
 	ring []AckMsg
 	emap map[uint16]int64
 
+	// free lists the ring positions of holes (removed elements) that can be
+	// reused by insert() before falling back to tail.
+	free []int64
+
 	ackdone []AckMsg
 
 	mu sync.Mutex
@@ -97,6 +100,7 @@ func newAckqueue(n int) *Ackqueue {
 		tail:    0,
 		ring:    make([]AckMsg, m),
 		emap:    make(map[uint16]int64, m),
+		free:    make([]int64, 0),
 		ackdone: make([]AckMsg, 0),
 	}
 }
@@ -176,6 +180,10 @@ func (aq *Ackqueue) Ack(msg message.Message) error {
 }
 
 // Acked returns the list of messages that have completed the ack cycle.
+//
+// All occupied slots are scanned, not just the head of the queue. This
+// prevents head-of-line blocking: a single delayed or lost ACK must not
+// prevent all subsequently acknowledged messages from being processed.
 func (aq *Ackqueue) Acked() []AckMsg {
 	aq.mu.Lock()
 	defer aq.mu.Unlock()
@@ -187,23 +195,33 @@ func (aq *Ackqueue) Acked() []AckMsg {
 		aq.ping = AckMsg{}
 	}
 
-FORNOTEMPTY:
-	for !aq.empty() {
-		switch aq.ring[aq.head].State {
-		case message.PUBACK, message.PUBREL, message.PUBCOMP, message.SUBACK, message.UNSUBACK:
-			aq.ackdone = append(aq.ackdone, aq.ring[aq.head])
-			aq.removeHead()
-
-		default:
-			break FORNOTEMPTY
+	// Scan all slots that were occupied when this call started. Removal
+	// creates holes but does not shift other elements, so the iteration
+	// range remains valid.
+	n := aq.count
+	for i := int64(0); i < n; i++ {
+		idx := aq.index(aq.head + i)
+		if aq.ring[idx].Mtype == 0 {
+			// hole from a previous removal in this loop
+			continue
 		}
+		switch aq.ring[idx].State {
+		case message.PUBACK, message.PUBREL, message.PUBCOMP, message.SUBACK, message.UNSUBACK:
+			aq.ackdone = append(aq.ackdone, aq.ring[idx])
+			aq.removeAt(idx)
+		}
+	}
+
+	// Advance head past any holes at the front of the queue.
+	for aq.count > 0 && aq.ring[aq.head].Mtype == 0 {
+		aq.head = aq.increment(aq.head)
 	}
 
 	return aq.ackdone
 }
 
 func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interface{}) error {
-	if aq.full() {
+	if aq.full() && len(aq.free) == 0 {
 		aq.grow()
 	}
 
@@ -224,9 +242,18 @@ func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interfa
 			return err
 		}
 
-		aq.ring[aq.tail] = am
-		aq.emap[pktid] = aq.tail
-		aq.tail = aq.increment(aq.tail)
+		// Reuse a hole if available, otherwise append at tail.
+		var idx int64
+		if len(aq.free) > 0 {
+			idx = aq.free[len(aq.free)-1]
+			aq.free = aq.free[:len(aq.free)-1]
+		} else {
+			idx = aq.tail
+			aq.tail = aq.increment(aq.tail)
+		}
+
+		aq.ring[idx] = am
+		aq.emap[pktid] = idx
 		aq.count++
 	} else {
 		// If packet w/ pktid already exist, then this must be a PUBLISH message
@@ -248,19 +275,15 @@ func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interfa
 	return nil
 }
 
-func (aq *Ackqueue) removeHead() error {
-	if aq.empty() {
-		return errQueueEmpty
-	}
-
-	it := aq.ring[aq.head]
+// removeAt removes the element at the given ring position, creating a hole
+// that is tracked in the free list for reuse by insert().
+func (aq *Ackqueue) removeAt(idx int64) {
+	it := aq.ring[idx]
 	// set this to empty ackmsg{} to ensure GC will collect the buffer
-	aq.ring[aq.head] = AckMsg{}
-	aq.head = aq.increment(aq.head)
+	aq.ring[idx] = AckMsg{}
 	aq.count--
 	delete(aq.emap, it.Pktid)
-
-	return nil
+	aq.free = append(aq.free, idx)
 }
 
 func (aq *Ackqueue) grow() {
@@ -269,27 +292,27 @@ func (aq *Ackqueue) grow() {
 	}
 
 	newsize := aq.size << 1
-	newmask := newsize - 1
 	newring := make([]AckMsg, newsize)
+	newemap := make(map[uint16]int64, newsize)
 
-	if aq.tail > aq.head {
-		copy(newring, aq.ring[aq.head:aq.tail])
-	} else {
-		copy(newring, aq.ring[aq.head:])
-		copy(newring[aq.size-aq.head:], aq.ring[:aq.tail])
+	// Copy all occupied slots, compacting them so the new ring has no holes.
+	ni := int64(0)
+	for i := int64(0); i < aq.size; i++ {
+		idx := aq.index(aq.head + i)
+		if aq.ring[idx].Mtype != 0 {
+			newring[ni] = aq.ring[idx]
+			newemap[aq.ring[idx].Pktid] = ni
+			ni++
+		}
 	}
 
 	aq.size = newsize
-	aq.mask = newmask
+	aq.mask = newsize - 1
 	aq.ring = newring
+	aq.emap = newemap
 	aq.head = 0
-	aq.tail = aq.count
-
-	aq.emap = make(map[uint16]int64, aq.size)
-
-	for i := int64(0); i < aq.tail; i++ {
-		aq.emap[aq.ring[i].Pktid] = i
-	}
+	aq.tail = ni
+	aq.free = aq.free[:0]
 }
 
 func (aq *Ackqueue) len() int {

@@ -32,13 +32,18 @@ func TestAckQueueOutOfOrder(t *testing.T) {
 
 	require.Equal(t, 12, q.len())
 
+	// ACK for packet ID 1 arrives before the one for packet ID 0 (out of
+	// order). The acknowledged message must be processed immediately and
+	// must not be blocked by the unacknowledged head of the queue.
 	ack1 := message.NewPubackMessage()
 	ack1.SetPacketID(1)
 	q.Ack(ack1)
 
 	acked := q.Acked()
 
-	require.Equal(t, 0, len(acked))
+	require.Equal(t, 1, len(acked))
+	require.Equal(t, uint16(1), acked[0].Pktid)
+	require.Equal(t, 11, q.len())
 
 	ack0 := message.NewPubackMessage()
 	ack0.SetPacketID(0)
@@ -46,5 +51,7 @@ func TestAckQueueOutOfOrder(t *testing.T) {
 
 	acked = q.Acked()
 
-	require.Equal(t, 2, len(acked))
+	require.Equal(t, 1, len(acked))
+	require.Equal(t, uint16(0), acked[0].Pktid)
+	require.Equal(t, 10, q.len())
 }

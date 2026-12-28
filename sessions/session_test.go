@@ -67,19 +67,23 @@ func TestSessionPublishAckqueue(t *testing.T) {
 
 	require.Equal(t, 12, sess.Pub1ack.len())
 
+	// ACK for packet ID 1 arrives out of order (before packet ID 0).
+	// It must be processed immediately, not blocked by the queue head.
 	ack1 := message.NewPubackMessage()
 	ack1.SetPacketID(1)
 	sess.Pub1ack.Ack(ack1)
 
 	acked := sess.Pub1ack.Acked()
-	require.Equal(t, 0, len(acked))
+	require.Equal(t, 1, len(acked))
+	require.Equal(t, uint16(1), acked[0].Pktid)
 
 	ack0 := message.NewPubackMessage()
 	ack0.SetPacketID(0)
 	sess.Pub1ack.Ack(ack0)
 
 	acked = sess.Pub1ack.Acked()
-	require.Equal(t, 2, len(acked))
+	require.Equal(t, 1, len(acked))
+	require.Equal(t, uint16(0), acked[0].Pktid)
 }
 
 func newConnectMessage() *message.ConnectMessage {
