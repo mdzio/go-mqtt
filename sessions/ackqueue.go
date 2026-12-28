@@ -257,15 +257,16 @@ func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interfa
 		aq.count++
 	} else {
 		// If packet w/ pktid already exist, then this must be a PUBLISH message
-		// Other message types should never send with the same packet ID
+		// retransmission. Other message types should never send with the same
+		// packet ID.
 		pm, ok := msg.(*message.PublishMessage)
 		if !ok {
 			return fmt.Errorf("ack/insert: duplicate packet ID for %s message", msg.Name())
 		}
 
-		// If this is a publish message, then the DUP flag must be set. This is the
-		// only scenario in which we will receive duplicate messages.
-		if pm.Dup() {
+		// A duplicate PUBLISH is only valid as a retransmission with the DUP
+		// flag set. Without DUP this is a protocol violation.
+		if !pm.Dup() {
 			return fmt.Errorf("ack/insert: duplicate packet ID for PUBLISH message, but DUP flag is not set")
 		}
 
