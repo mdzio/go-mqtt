@@ -153,6 +153,15 @@ func (h *header) SetPacketID(v uint16) {
 	binary.BigEndian.PutUint16(h.packetID, v)
 }
 
+// ClearPacketID removes the packet ID from the message header. After calling
+// this method, PacketID() returns 0. This is used when storing retained
+// messages, where the packet ID is irrelevant; a fresh one is assigned at
+// delivery time.
+func (h *header) ClearPacketID() {
+	h.packetID = nil
+	h.dirty = true
+}
+
 func (h *header) encode(dst []byte) (int, error) {
 	ml := h.msglen()
 

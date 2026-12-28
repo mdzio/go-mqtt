@@ -309,8 +309,21 @@ func (rn *rnode) rinsert(topic []byte, msg *message.PublishMessage) error {
 			rn.buf = rn.buf[0:l]
 		}
 
+		// Encode requires a packet ID for QoS > 0. Internal publishes may not
+		// have one yet; assign a dummy for encoding only. The stored packet ID
+		// is irrelevant because a fresh one is assigned at delivery time.
+		hadPacketID := msg.PacketID() != 0
+		if msg.QoS() != 0 && !hadPacketID {
+			msg.SetPacketID(1)
+		}
+
 		if _, err := msg.Encode(rn.buf); err != nil {
 			return err
+		}
+
+		// Restore the original message state
+		if !hadPacketID && msg.QoS() != 0 {
+			msg.ClearPacketID()
 		}
 
 		// Reuse the message if possible
@@ -321,6 +334,10 @@ func (rn *rnode) rinsert(topic []byte, msg *message.PublishMessage) error {
 		if _, err := rn.msg.Decode(rn.buf); err != nil {
 			return err
 		}
+
+		// Clear the packet ID on the stored message so that delivery
+		// assigns a fresh session-local one.
+		rn.msg.ClearPacketID()
 
 		return nil
 	}

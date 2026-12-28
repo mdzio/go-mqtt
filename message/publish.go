@@ -249,13 +249,29 @@ func (m *PublishMessage) Encode(dst []byte) (int, error) {
 func (m *PublishMessage) Clone() (*PublishMessage, error) {
 	l := m.Len()
 	buf := make([]byte, l)
+
+	// Encode requires a packet ID for QoS > 0. Stored retained messages
+	// have their packet ID cleared; assign a dummy for encoding only.
+	// The clone's packet ID is cleared as well so that delivery assigns
+	// a fresh session-local one.
+	hadPacketID := m.PacketID() != 0
+	if m.QoS() != 0 && !hadPacketID {
+		m.SetPacketID(1)
+	}
+
 	if _, err := m.Encode(buf); err != nil {
 		return nil, err
 	}
+
+	if !hadPacketID && m.QoS() != 0 {
+		m.ClearPacketID()
+	}
+
 	cm := NewPublishMessage()
 	if _, err := cm.Decode(buf); err != nil {
 		return nil, err
 	}
+	cm.ClearPacketID()
 	return cm, nil
 }
 
