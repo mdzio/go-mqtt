@@ -19,6 +19,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/mdzio/go-logging"
 	"github.com/mdzio/go-mqtt/message"
@@ -156,6 +157,9 @@ func (svc *service) start() error {
 		return err
 	}
 
+	// Initialize the done channel for orderly goroutine shutdown.
+	svc.done = make(chan struct{})
+
 	// If this is a server
 	if !svc.client {
 		// Creat the onPublishFunc so it can be used for published messages
@@ -205,6 +209,14 @@ func (svc *service) start() error {
 	svc.wgStarted.Add(1)
 	svc.wgStopped.Add(1)
 	go svc.sender()
+
+	// ACK checker is responsible for detecting messages that have been
+	// waiting for an acknowledgement longer than ackTimeout.
+	if svc.ackTimeout > 0 {
+		svc.wgStarted.Add(1)
+		svc.wgStopped.Add(1)
+		go svc.ackChecker()
+	}
 
 	// Wait for all the goroutines to start before returning
 	svc.wgStarted.Wait()
@@ -479,6 +491,83 @@ func (svc *service) ping(onComplete OnCompleteFunc) error {
 	}
 
 	return svc.sess.Pingack.Wait(msg, onComplete)
+}
+
+// ackChecker periodically scans all ACK queues for messages that have been
+// waiting longer than ackTimeout for their first acknowledgement. Timed-out
+// messages are removed from the queue and their onComplete callback is
+// invoked with an error, so callers are notified instead of blocking
+// indefinitely.
+func (svc *service) ackChecker() {
+	defer func() {
+		// Let's recover from panic
+		if r := recover(); r != nil {
+			log.Errorf("(%s) Recovering from panic: %v", svc.cid(), r)
+		}
+
+		svc.wgStopped.Done()
+	}()
+
+	svc.wgStarted.Done()
+
+	maxAge := int64(svc.ackTimeout) * int64(time.Second)
+	interval := time.Duration(svc.ackTimeout) * time.Second / 2
+	if interval < time.Second {
+		interval = time.Second
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-svc.done:
+			return
+		case <-ticker.C:
+			svc.checkAckTimeouts(maxAge)
+		}
+	}
+}
+
+// checkAckTimeouts scans all session ACK queues for timed-out messages and
+// invokes their onComplete callbacks with a timeout error.
+func (svc *service) checkAckTimeouts(maxAge int64) {
+	if svc.sess == nil {
+		return
+	}
+
+	queues := []struct {
+		name string
+		q    *sessions.Ackqueue
+	}{
+		{"Pub1ack", svc.sess.Pub1ack},
+		{"Pub2in", svc.sess.Pub2in},
+		{"Pub2out", svc.sess.Pub2out},
+		{"Suback", svc.sess.Suback},
+		{"Unsuback", svc.sess.Unsuback},
+		{"Pingack", svc.sess.Pingack},
+	}
+
+	for _, queue := range queues {
+		if queue.q == nil {
+			continue
+		}
+		for _, am := range queue.q.TimedOut(maxAge) {
+			log.Warningf("(%s) ACK timeout on %s queue for %s message (packet ID %d) after %d seconds",
+				svc.cid(), queue.name, am.Mtype.Name(), am.Pktid, svc.ackTimeout)
+
+			if am.OnComplete != nil {
+				if onComplete, ok := am.OnComplete.(OnCompleteFunc); ok && onComplete != nil {
+					// Reconstruct the original message for the callback
+					msg, err := am.Mtype.New()
+					if err == nil {
+						_, _ = msg.Decode(am.Msgbuf)
+					}
+					_ = onComplete(msg, nil, fmt.Errorf("ACK timeout after %d seconds", svc.ackTimeout))
+				}
+			}
+		}
+	}
 }
 
 func (svc *service) isDone() bool {

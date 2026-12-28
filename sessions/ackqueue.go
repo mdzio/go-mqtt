@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/mdzio/go-mqtt/message"
 )
@@ -48,6 +49,10 @@ type AckMsg struct {
 
 	// When ack cycle completes, call this function
 	OnComplete interface{}
+
+	// timestamp is the Unix nano timestamp when the message was inserted
+	// into the queue. Used for ACK timeout detection.
+	timestamp int64
 }
 
 // Ackqueue is a growing queue implemented based on a ring buffer. As the buffer
@@ -132,6 +137,7 @@ func (aq *Ackqueue) Wait(msg message.Message, onComplete interface{}) error {
 			State:      message.RESERVED,
 			Msgbuf:     make([]byte, 2),
 			OnComplete: onComplete,
+			timestamp:  time.Now().UnixNano(),
 		}
 		msg.Encode(aq.ping.Msgbuf)
 
@@ -220,6 +226,46 @@ func (aq *Ackqueue) Acked() []AckMsg {
 	return aq.ackdone
 }
 
+// TimedOut removes and returns all messages that have been waiting for their
+// first ACK longer than maxAge (in nanoseconds). The ping slot is also
+// checked. Only messages still in RESERVED state (no ACK received at all)
+// are considered timed out.
+func (aq *Ackqueue) TimedOut(maxAge int64) []AckMsg {
+	aq.mu.Lock()
+	defer aq.mu.Unlock()
+
+	now := time.Now().UnixNano()
+	var timedOut []AckMsg
+
+	// Check the ping slot
+	if aq.ping.Mtype == message.PINGREQ && aq.ping.State == message.RESERVED {
+		if now-aq.ping.timestamp > maxAge {
+			timedOut = append(timedOut, aq.ping)
+			aq.ping = AckMsg{}
+		}
+	}
+
+	// Scan all occupied slots for timed-out messages
+	n := aq.count
+	for i := int64(0); i < n; i++ {
+		idx := aq.index(aq.head + i)
+		if aq.ring[idx].Mtype == 0 {
+			continue
+		}
+		if aq.ring[idx].State == message.RESERVED && now-aq.ring[idx].timestamp > maxAge {
+			timedOut = append(timedOut, aq.ring[idx])
+			aq.removeAt(idx)
+		}
+	}
+
+	// Advance head past any holes at the front of the queue.
+	for aq.count > 0 && aq.ring[aq.head].Mtype == 0 {
+		aq.head = aq.increment(aq.head)
+	}
+
+	return timedOut
+}
+
 func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interface{}) error {
 	if aq.full() && len(aq.free) == 0 {
 		aq.grow()
@@ -236,6 +282,7 @@ func (aq *Ackqueue) insert(pktid uint16, msg message.Message, onComplete interfa
 			Pktid:      msg.PacketID(),
 			Msgbuf:     make([]byte, ml),
 			OnComplete: onComplete,
+			timestamp:  time.Now().UnixNano(),
 		}
 
 		if _, err := msg.Encode(am.Msgbuf); err != nil {
