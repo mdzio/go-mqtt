@@ -44,7 +44,7 @@ var (
 const (
 	DefaultKeepAlive        = 300
 	DefaultConnectTimeout   = 2
-	DefaultAckTimeout       = 20
+	DefaultAckTimeout       = 30
 	DefaultTimeoutRetries   = 3
 	DefaultSessionsProvider = "mem"
 	DefaultAuthenticator    = "mockSuccess"
